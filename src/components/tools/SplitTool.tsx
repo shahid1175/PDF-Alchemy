@@ -2,10 +2,63 @@ import React, { useState } from 'react';
 import { Upload, FileText, Split, CheckCircle, Download, RefreshCw, Layers } from 'lucide-react';
 import { motion } from 'motion/react';
 import { getPDFPageCount, splitPDFByRanges } from '../../utils/pdfWorkers';
+import PdfPagePreviewGallery from './PdfPagePreviewGallery';
 
 interface SplitResult {
   name: string;
   blobUrl: string;
+}
+
+function indicesToRangesString(indices: Set<number>): string {
+  const sorted = Array.from(indices).sort((a, b) => a - b);
+  if (sorted.length === 0) return '';
+  const rangesList: string[] = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+
+  for (let i = 1; i <= sorted.length; i++) {
+    const curr = sorted[i];
+    if (curr === prev + 1) {
+      prev = curr;
+    } else {
+      if (start === prev) {
+        rangesList.push(`${start + 1}`);
+      } else {
+        rangesList.push(`${start + 1}-${prev + 1}`);
+      }
+      start = curr;
+      prev = curr;
+    }
+  }
+  return rangesList.join(', ');
+}
+
+function rangesStringToIndices(rangesStr: string, total: number): Set<number> {
+  const result = new Set<number>();
+  const normalized = rangesStr.replace(/\s+/g, '');
+  if (!normalized) return result;
+
+  const parts = normalized.split(',');
+  for (const part of parts) {
+    if (/^\d+$/.test(part)) {
+      const pageNum = parseInt(part, 10);
+      if (pageNum >= 1 && pageNum <= total) {
+        result.add(pageNum - 1);
+      }
+    } else if (/^\d+-\d+$/.test(part)) {
+      const [startStr, endStr] = part.split('-');
+      const start = parseInt(startStr, 10);
+      const end = parseInt(endStr, 10);
+      const from = Math.min(start, end);
+      const to = Math.max(start, end);
+      for (let i = from; i <= to; i++) {
+        if (i >= 1 && i <= total) {
+          result.add(i - 1);
+        }
+      }
+    }
+  }
+  return result;
 }
 
 export default function SplitTool() {
@@ -154,8 +207,17 @@ export default function SplitTool() {
 
           {pageCount && (
             <div className="bg-gray-50/40 rounded-xl p-4 border border-gray-100 space-y-4">
+              <PdfPagePreviewGallery
+                file={file}
+                selectedPages={rangesStringToIndices(ranges, pageCount)}
+                onChangeSelected={(selected) => {
+                  setRanges(indicesToRangesString(selected));
+                }}
+                mode="select"
+              />
+
               <div>
-                <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center justify-between mb-2 mt-4">
                   <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Define Split Ranges</label>
                   <span className="text-[10px] font-medium text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-100">
                     Total: {pageCount} Pages Available

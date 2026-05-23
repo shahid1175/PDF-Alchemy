@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Upload, FileText, CheckCircle, Download, RefreshCw, Layers, ShieldCheck, Settings } from 'lucide-react';
-import { getPDFPageCount, removeBackgroundFromPDF } from '../../utils/pdfWorkers';
+import { getPDFPageCount, removeBackgroundFromPDF, analyzePDFBackgroundDensity, PageBackgroundAnalysis } from '../../utils/pdfWorkers';
+import PdfPagePreviewGallery from './PdfPagePreviewGallery';
 
 function parsePageRange(rangeStr: string, maxPages: number): number[] {
   const result = new Set<number>();
@@ -45,6 +46,71 @@ function parsePageRange(rangeStr: string, maxPages: number): number[] {
   return Array.from(result).sort((a, b) => a - b);
 }
 
+function indicesToRangesString(indices: Set<number>): string {
+  const sorted = Array.from(indices).sort((a, b) => a - b);
+  if (sorted.length === 0) return '';
+  const rangesList: string[] = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+
+  for (let i = 1; i <= sorted.length; i++) {
+    const curr = sorted[i];
+    if (curr === prev + 1) {
+      prev = curr;
+    } else {
+      if (start === prev) {
+        rangesList.push(`${start + 1}`);
+      } else {
+        rangesList.push(`${start + 1}-${prev + 1}`);
+      }
+      start = curr;
+      prev = curr;
+    }
+  }
+  return rangesList.join(', ');
+}
+
+function rangesStringToIndices(rangesStr: string, total: number): Set<number> {
+  const result = new Set<number>();
+  const normalized = rangesStr.replace(/\s+/g, '').toLowerCase();
+  if (!normalized) return result;
+
+  if (normalized === 'odd' || normalized === 'odds') {
+    for (let i = 1; i <= total; i += 2) {
+      result.add(i - 1);
+    }
+    return result;
+  }
+  if (normalized === 'even' || normalized === 'evens') {
+    for (let i = 2; i <= total; i += 2) {
+      result.add(i - 1);
+    }
+    return result;
+  }
+
+  const parts = normalized.split(',');
+  for (const part of parts) {
+    if (/^\d+$/.test(part)) {
+      const pageNum = parseInt(part, 10);
+      if (pageNum >= 1 && pageNum <= total) {
+        result.add(pageNum - 1);
+      }
+    } else if (/^\d+-\d+$/.test(part)) {
+      const [startStr, endStr] = part.split('-');
+      const start = parseInt(startStr, 10);
+      const end = parseInt(endStr, 10);
+      const from = Math.min(start, end);
+      const to = Math.max(start, end);
+      for (let i = from; i <= to; i++) {
+        if (i >= 1 && i <= total) {
+          result.add(i - 1);
+        }
+      }
+    }
+  }
+  return result;
+}
+
 export default function RemoveBackgroundTool() {
   const [file, setFile] = useState<File | null>(null);
   const [pageCount, setPageCount] = useState<number | null>(null);
@@ -52,6 +118,10 @@ export default function RemoveBackgroundTool() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedBlobUrl, setSavedBlobUrl] = useState<string | null>(null);
+
+  // Background density analysis state
+  const [analyses, setAnalyses] = useState<PageBackgroundAnalysis[] | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
 
   // Settings
   const [removeSolidColors, setRemoveSolidColors] = useState(true);
@@ -68,6 +138,7 @@ export default function RemoveBackgroundTool() {
     const selected = e.target.files[0];
     setError(null);
     setSavedBlobUrl(null);
+    setAnalyses(null);
 
     if (selected.type !== 'application/pdf') {
       setError('Only PDF documents are supported.');
@@ -80,11 +151,23 @@ export default function RemoveBackgroundTool() {
     try {
       const count = await getPDFPageCount(selected);
       setPageCount(count);
+
+      // Trigger multi-layer diagnostic scan in the background
+      setIsAnalyzing(true);
+      const densityResults = await analyzePDFBackgroundDensity(selected);
+      setAnalyses(densityResults);
+
+      const highDensityPages = densityResults.filter(a => a.hasDensity).map(a => a.pageIndex + 1);
+      if (highDensityPages.length > 0 && highDensityPages.length < count) {
+        // Automatically preheat custom range settings with high density pages and notify the user
+        setPageRangeInput(highDensityPages.join(', '));
+      }
     } catch (err) {
       setError('Could not read PDF. Ensure it is not encrypted.');
       setFile(null);
     } finally {
       setIsLoading(false);
+      setIsAnalyzing(false);
     }
     
     e.target.value = '';
@@ -144,6 +227,8 @@ export default function RemoveBackgroundTool() {
     setPageRangeInput('');
     setSavedBlobUrl(null);
     setError(null);
+    setAnalyses(null);
+    setIsAnalyzing(false);
   };
 
   return (
@@ -204,6 +289,84 @@ export default function RemoveBackgroundTool() {
               Change File
             </button>
           </div>
+
+          {/* Background Density Diagnostic Analyzer Report */}
+          {isAnalyzing && (
+            <div className="p-4 bg-sky-50 rounded-xl border border-sky-100 flex items-center gap-3 animate-pulse">
+              <RefreshCw className="w-4 h-4 text-sky-600 animate-spin" />
+              <span className="text-xs text-sky-800 font-semibold">Running multi-layer background density scan across content streams...</span>
+            </div>
+          )}
+
+          {analyses && analyses.some(a => a.hasDensity) && (
+            <div className="p-4 bg-amber-50/75 rounded-2xl border border-amber-100 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <span className="text-lg">💡</span>
+                <div>
+                  <h4 className="text-xs font-bold text-amber-800 uppercase tracking-wider">Background Density Radar Alert</h4>
+                  <p className="text-xs text-amber-700 leading-relaxed mt-0.5">
+                    We scanned the layout layer streams and identified heavy background graphics or image wallpaper structures on the following pages:
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                {analyses.map((a, i) => {
+                  if (!a.hasDensity) return null;
+                  return (
+                    <div key={i} className="px-2.5 py-1.5 bg-white border border-amber-200/80 rounded-xl text-xs flex flex-col gap-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold text-gray-800">Page {a.pageIndex + 1}</span>
+                        <span className="text-[10px] uppercase font-bold text-amber-600 px-1 bg-amber-50 rounded-md">
+                          Score: {a.score}%
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-gray-400">
+                        {a.reasons.join(', ')}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const highDensityPages = analyses.filter(a => a.hasDensity).map(a => a.pageIndex + 1);
+                    setPageMode('custom');
+                    setPageRangeInput(highDensityPages.join(', '));
+                    setSavedBlobUrl(null);
+                  }}
+                  className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-800 text-[10px] font-bold rounded-lg transition-colors cursor-pointer"
+                >
+                  Adjust selection to only target these flagged pages
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPageMode('all');
+                    setSavedBlobUrl(null);
+                  }}
+                  className="px-3 py-1.5 bg-white hover:bg-gray-50 border border-gray-200 text-gray-600 text-[10px] font-semibold rounded-lg transition-colors cursor-pointer"
+                >
+                  Keep all pages selected
+                </button>
+              </div>
+            </div>
+          )}
+
+          {analyses && !analyses.some(a => a.hasDensity) && (
+            <div className="p-4 bg-emerald-50/50 rounded-2xl border border-emerald-100/60 flex items-start gap-2.5">
+              <span className="text-lg">✨</span>
+              <div>
+                <h4 className="text-xs font-bold text-emerald-800 uppercase tracking-wider">Background Diagnostics: Clean</h4>
+                <p className="text-xs text-emerald-700 leading-relaxed mt-0.5">
+                  Content stream analysis indicates the visual layer coordinates are mostly clean. If you still see overlays or wallpapers, check the image and contrast settings below.
+                </p>
+              </div>
+            </div>
+          )}
 
           <div className="p-5 bg-gray-50 rounded-2xl border border-gray-100/80 space-y-4">
             <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">
@@ -304,6 +467,17 @@ export default function RemoveBackgroundTool() {
 
               {pageMode === 'custom' && pageCount && (
                 <div className="space-y-3 pt-1 animate-fadeIn">
+                  <PdfPagePreviewGallery
+                    file={file}
+                    selectedPages={rangesStringToIndices(pageRangeInput, pageCount)}
+                    onChangeSelected={(selected) => {
+                      setPageRangeInput(indicesToRangesString(selected));
+                      setSavedBlobUrl(null);
+                    }}
+                    densityAnalyses={analyses}
+                    mode="select"
+                  />
+
                   <div>
                     <label className="text-xs font-semibold text-gray-700 block mb-1.5">
                       Page Range or Preset

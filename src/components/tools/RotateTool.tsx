@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Upload, FileText, RotateCw, CheckCircle, Download, RefreshCw } from 'lucide-react';
 import { motion } from 'motion/react';
 import { rotatePDFPages, getPDFPageCount } from '../../utils/pdfWorkers';
+import PdfPagePreviewGallery from './PdfPagePreviewGallery';
 
 export default function RotateTool() {
   const [file, setFile] = useState<File | null>(null);
@@ -165,44 +166,14 @@ export default function RotateTool() {
 
           {pageCount && (
             <div className="space-y-6">
-              <div>
-                <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-3">
-                  Click a page to rotate it 90° clockwise
-                </h3>
-                
-                {/* Visual Page Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 max-h-96 overflow-y-auto p-2 bg-gray-50 rounded-2xl border border-gray-100">
-                  {Array.from({ length: pageCount }).map((_, idx) => {
-                    const rot = rotations.get(idx) || 0;
-                    return (
-                      <div
-                        key={idx}
-                        onClick={() => rotatePage(idx)}
-                        className="group relative flex flex-col items-center justify-between p-4 bg-white hover:bg-amber-50/30 border border-gray-100 hover:border-amber-300 rounded-xl shadow-xs hover:shadow-sm cursor-pointer transition-all aspect-[4/5]"
-                        title="Click to Rotate"
-                      >
-                        {/* CSS Rotation Visual representation */}
-                        <div
-                          className="flex-1 w-full flex items-center justify-center transition-transform duration-300"
-                          style={{ transform: `rotate(${rot}deg)` }}
-                        >
-                          <div className="w-16 h-20 bg-gray-100 rounded border border-gray-200 flex flex-col items-center justify-between p-1 shadow-sm shrink-0">
-                            <span className="text-[9px] font-bold text-gray-400">PDF</span>
-                            <div className="w-full h-[2px] bg-gray-200"></div>
-                            <div className="w-2/3 h-[2px] bg-gray-200"></div>
-                            <RotateCw className="w-3 h-3 text-amber-500 mt-1 opacity-50 group-hover:opacity-100" />
-                          </div>
-                        </div>
-                        
-                        <div className="mt-2 text-center">
-                          <span className="text-xs font-semibold text-gray-700">Page {idx + 1}</span>
-                          <span className="text-[10px] text-gray-400 block mt-0.5">{rot}°</span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+              <PdfPagePreviewGallery
+                file={file}
+                selectedPages={new Set<number>()}
+                onChangeSelected={() => {}}
+                rotations={rotations}
+                onRotatePage={rotatePage}
+                mode="rotate"
+              />
 
               {!savedBlobUrl ? (
                 <button

@@ -916,3 +916,101 @@ export async function removeBackgroundFromPDF(
   return await pdfDoc.save();
 }
 
+export interface PageBackgroundAnalysis {
+  pageIndex: number;
+  hasDensity: boolean;
+  score: number;
+  reasons: string[];
+}
+
+/**
+ * Sweeps content streams and resource definitions of all PDF pages to automatically
+ * analyze background density and return an analytical layout breakdown.
+ */
+export async function analyzePDFBackgroundDensity(file: File): Promise<PageBackgroundAnalysis[]> {
+  const arrayBuffer = await file.arrayBuffer();
+  const pdfDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
+  const pages = pdfDoc.getPages();
+  const context = pdfDoc.context;
+  const analyses: PageBackgroundAnalysis[] = [];
+
+  for (let idx = 0; idx < pages.length; idx++) {
+    const page = pages[idx];
+    const pageNode = page.node as any;
+    let score = 0;
+    const reasons: string[] = [];
+
+    // Analyze page content streams for background vector fills
+    const streams = getPageContentStreams(pageNode, context);
+    for (const stream of streams) {
+      if (typeof stream.getContents !== 'function') continue;
+      const bytes = stream.getContents();
+      let contentStr = '';
+      // Limit scanning for extreme performance block processing
+      const endLimit = Math.min(bytes.length, 100000);
+      for (let i = 0; i < endLimit; i++) {
+        contentStr += String.fromCharCode(bytes[i]);
+      }
+
+      // Check 1: Solid rectangles covering standard coordinate grids (e.g., 0 0 W H re f or coordinates like re f)
+      const rectRegex = /0\s+0\s+(?:\d+(?:\.\d+)?)\s+(?:\d+(?:\.\d+)?)\s+re\s+f\*?/gi;
+      if (rectRegex.test(contentStr)) {
+        score += 80;
+        reasons.push('Full-canvas vector rectangle fill descriptor identified (re f)');
+      }
+
+      // Check 2: Nested graphics state rect fills (q ... re f ... Q)
+      const qRectRegex = /q\s+[^qQ]*?0\s+0\s+(?:\d+(?:\.\d+)?)\s+(?:\d+(?:\.\d+)?)\s+re\s+f\*?[^qQ]*?Q/gi;
+      if (qRectRegex.test(contentStr)) {
+        score += 90;
+        reasons.push('Nested graphics state container solid rectangle fill block found (q re f Q)');
+      }
+
+      // Check 3: Path drawing density checks
+      const fillMatches = contentStr.match(/\d+\s+re\s+f/g) || [];
+      if (fillMatches.length > 5) {
+        score += 40;
+        reasons.push(`Multiple path-drawing layout rectangles (${fillMatches.length}) with active color fills`);
+      }
+    }
+
+    // Check 4: Large image resources in XObjects
+    const resources = pageNode.lookupMaybe(PDFName.of('Resources'), PDFDict);
+    if (resources instanceof PDFDict) {
+      const xObjects = resources.get(PDFName.of('XObject'));
+      if (xObjects instanceof PDFDict) {
+        const keys = xObjects.keys();
+        for (const key of keys) {
+          const xObjRef = xObjects.get(key);
+          const xObj = context.lookup(xObjRef);
+          if (xObj && isStream(xObj)) {
+            const xObjDict = (xObj as any).dict;
+            if (xObjDict instanceof PDFDict) {
+              const subtype = xObjDict.get(PDFName.of('Subtype'));
+              if (subtype === PDFName.of('Image')) {
+                const width = xObjDict.get(PDFName.of('Width'));
+                const height = xObjDict.get(PDFName.of('Height'));
+                const wVal = width ? Number(width.toString()) : 0;
+                const hVal = height ? Number(height.toString()) : 0;
+                if (wVal > 400 || hVal > 400) {
+                  score += 70;
+                  reasons.push(`Large image resource (${wVal}x${hVal}) detected as background wallpaper`);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    analyses.push({
+      pageIndex: idx,
+      hasDensity: score >= 50,
+      score,
+      reasons: Array.from(new Set(reasons))
+    });
+  }
+
+  return analyses;
+}
+
