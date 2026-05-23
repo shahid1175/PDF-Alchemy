@@ -1,0 +1,6 @@
+{
+  "name": "PDF Alchemy",
+  "description": "Secure, fast, and free client-side PDF tools. Compress, merge, split, rotate, delete, watermark, page number, protect, e-sign, and convert PDFs directly inside your browser sandbox.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
